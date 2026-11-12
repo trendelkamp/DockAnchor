@@ -100,6 +100,13 @@ class AppSettings: ObservableObject {
         }
     }
 
+    /// Cursor movement after wake/unlock is opt-in; passive protection stays active.
+    @Published var relocateAfterWake: Bool {
+        didSet {
+            UserDefaults.standard.set(relocateAfterWake, forKey: "relocateAfterWake")
+        }
+    }
+
     @Published var defaultAnchorDisplay: DefaultAnchorDisplay {
         didSet {
             UserDefaults.standard.set(defaultAnchorDisplay.rawValue, forKey: "defaultAnchorDisplay")
@@ -178,6 +185,7 @@ class AppSettings: ObservableObject {
         self.showStatusIcon = UserDefaults.standard.object(forKey: "showStatusIcon") as? Bool ?? true
         self.hideFromDock = UserDefaults.standard.object(forKey: "hideFromDock") as? Bool ?? false
         self.autoRelocateDock = UserDefaults.standard.object(forKey: "autoRelocateDock") as? Bool ?? true
+        self.relocateAfterWake = UserDefaults.standard.object(forKey: "relocateAfterWake") as? Bool ?? false
 
         // Get saved default anchor display or default to main display
         let savedDefaultAnchor = UserDefaults.standard.string(forKey: "defaultAnchorDisplay") ?? "Main Display"

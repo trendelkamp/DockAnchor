@@ -108,6 +108,8 @@ class DockMonitor: NSObject, ObservableObject {
     }
 
     /// Flag to suppress user mouse input during dock relocation
+    private var relocationInFlight = false
+    private var relocationRequestedWhileInFlight = false
     private var isRelocating = false
 
     /// Magic value to identify our synthetic events (so we don't block our own events)
@@ -269,12 +271,13 @@ class DockMonitor: NSObject, ObservableObject {
     /// Schedules a dock relocation, cancelling any already-pending one.
     /// All auto-relocation triggers (wake, unlock, display connect) funnel through
     /// here so only ever one relocation sweep is queued at a time.
-    private func scheduleRelocation(after delay: TimeInterval) {
+    private func scheduleRelocation(after delay: TimeInterval, requiresWakeOptIn: Bool = false) {
         pendingRelocationWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.pendingRelocationWork = nil
-            self.updateAvailableDisplays()
+            guard AppSettings.shared.autoRelocateDock,
+                  !requiresWakeOptIn || AppSettings.shared.relocateAfterWake else { return }
             self.relocateDockToAnchoredDisplay()
         }
         pendingRelocationWork = work
@@ -284,8 +287,8 @@ class DockMonitor: NSObject, ObservableObject {
     /// Re-anchors the dock after the system wakes from sleep.
     /// macOS resets the Dock to the primary display on wake; this corrects it.
     private func handleSystemWake() {
-        // Only proceed if the user has protection active or auto-relocate enabled
-        guard isMonitoring || AppSettings.shared.autoRelocateDock else { return }
+        // Passive protection never requires moving the pointer after wake.
+        guard AppSettings.shared.autoRelocateDock, AppSettings.shared.relocateAfterWake else { return }
 
         statusMessage = "System woke from sleep — re-anchoring dock..."
 
@@ -296,15 +299,15 @@ class DockMonitor: NSObject, ObservableObject {
 
         // Route through the shared scheduler so any later trigger (unlock, addFlag, etc.)
         // cancels this and replaces it with its own — preventing a double sweep.
-        scheduleRelocation(after: 3.0)
+        scheduleRelocation(after: 3.0, requiresWakeOptIn: true)
 
         // Retry at 8 s in case the first attempt fired before the Dock was ready.
         // relocateDockToAnchoredDisplay() is a no-op when the dock is already correct,
         // so this is always safe to call.
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, AppSettings.shared.autoRelocateDock,
+                  AppSettings.shared.relocateAfterWake else { return }
             if let currentDock = self.getCurrentDockDisplayID(), currentDock != self.anchorDisplayID {
-                self.updateAvailableDisplays()
                 self.relocateDockToAnchoredDisplay()
             }
         }
@@ -314,14 +317,14 @@ class DockMonitor: NSObject, ObservableObject {
     /// By unlock time all displays and the Dock are fully initialized, so only
     /// a short stabilization delay is needed before relocating.
     private func handleScreenUnlock() {
-        guard isMonitoring || AppSettings.shared.autoRelocateDock else { return }
+        guard AppSettings.shared.autoRelocateDock, AppSettings.shared.relocateAfterWake else { return }
 
         statusMessage = "Screen unlocked — re-anchoring dock..."
 
         // 1 s is enough: the display system is fully up by the time the user has
         // authenticated. Routing through scheduleRelocation() cancels any pending
         // wake or addFlag relocation so only one sweep fires.
-        scheduleRelocation(after: 1.0)
+        scheduleRelocation(after: 1.0, requiresWakeOptIn: true)
     }
 
     /// Gets the UUID of the built-in display (if available)
@@ -550,7 +553,10 @@ class DockMonitor: NSObject, ObservableObject {
         updateAvailableDisplays()
         
         // Include mouse moved + tap-disabled notifications so we can recover if the system disables tap
-        let mouseMovedMask = 1 << CGEventType.mouseMoved.rawValue
+        let mouseMovedMask = (1 << CGEventType.mouseMoved.rawValue)
+            | (1 << CGEventType.leftMouseDragged.rawValue)
+            | (1 << CGEventType.rightMouseDragged.rawValue)
+            | (1 << CGEventType.otherMouseDragged.rawValue)
         let disabledByTimeoutMask = 1 << CGEventType.tapDisabledByTimeout.rawValue
         let disabledByUserInputMask = 1 << CGEventType.tapDisabledByUserInput.rawValue
         let eventMask = CGEventMask(mouseMovedMask | disabledByTimeoutMask | disabledByUserInputMask)
@@ -629,7 +635,10 @@ class DockMonitor: NSObject, ObservableObject {
     private func createEventTapForRelocation() -> Bool {
         guard eventTap == nil else { return false }
 
-        let mouseMovedMask = 1 << CGEventType.mouseMoved.rawValue
+        let mouseMovedMask = (1 << CGEventType.mouseMoved.rawValue)
+            | (1 << CGEventType.leftMouseDragged.rawValue)
+            | (1 << CGEventType.rightMouseDragged.rawValue)
+            | (1 << CGEventType.otherMouseDragged.rawValue)
         let eventMask = CGEventMask(mouseMovedMask)
 
         eventTap = CGEvent.tapCreate(
@@ -672,8 +681,20 @@ class DockMonitor: NSObject, ObservableObject {
     }
 
     /// Moves the dock to the anchored display by simulating mouse movement to the dock trigger zone
-    func relocateDockToAnchoredDisplay() {
-        guard let anchorDisplay = availableDisplays.first(where: { $0.id == anchorDisplayID }) else {
+    func relocateDockToAnchoredDisplay(attempt: Int = 1) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.relocateDockToAnchoredDisplay(attempt: attempt)
+            }
+            return
+        }
+        guard !relocationInFlight else {
+            relocationRequestedWhileInFlight = true
+            return
+        }
+        updateAvailableDisplays()
+        let targetDisplayID = anchorDisplayID
+        guard let anchorDisplay = availableDisplays.first(where: { $0.id == targetDisplayID }) else {
             statusMessage = "Cannot relocate dock - anchor display not found"
             return
         }
@@ -683,8 +704,12 @@ class DockMonitor: NSObject, ObservableObject {
             return
         }
 
+        guard checkAccessibilityPermissions() else {
+            statusMessage = "Cannot relocate Dock: Accessibility permission required"
+            return
+        }
         // Check if dock is already on the anchored display
-        if let currentDockDisplay = getCurrentDockDisplayID(), currentDockDisplay == anchorDisplayID {
+        if let currentDockDisplay = getCurrentDockDisplayID(), currentDockDisplay == targetDisplayID {
             DispatchQueue.main.async { [weak self] in
                 self?.statusMessage = "Dock is already on \(anchorDisplay.name)"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
@@ -699,39 +724,33 @@ class DockMonitor: NSObject, ObservableObject {
             return
         }
 
+        guard let edgePoint = exposedTriggerPoint(for: anchorDisplay) else {
+            statusMessage = "Cannot relocate Dock: selected display has no exposed Dock edge"
+            return
+        }
+        var approachPoint = edgePoint
+        switch dockPosition {
+        case .bottom: approachPoint.y -= 50
+        case .left: approachPoint.x += 50
+        case .right: approachPoint.x -= 50
+        }
+
         DispatchQueue.main.async { [weak self] in
             self?.statusMessage = "Relocating dock to \(anchorDisplay.name)..."
         }
 
-        // Perform relocation on background thread to not block UI
+        // Reserve this attempt before dispatching, so wake/unlock cannot overlap it.
+        relocationInFlight = true
+        isRelocating = true
+        let targetUUID = anchorDisplay.uuid
+        let originalPosition = CGEvent(source: nil)?.location ?? .zero
+        let temporaryTapCreated = eventTap == nil && createEventTapForRelocation()
+        NSCursor.hide()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
-            // Save current mouse position
-            let originalPosition = CGEvent(source: nil)?.location ?? .zero
-
-            // Ensure event tap is active so we can intercept user mouse input
-            // If monitoring wasn't started, we need to temporarily create the tap
-            var temporaryTapCreated = false
-            if self.eventTap == nil {
-                temporaryTapCreated = self.createEventTapForRelocation()
-            }
-
-            // Set relocating flag - this causes the event tap to discard all mouse events
-            // This is the key to preventing user mouse movement from interfering
-            self.isRelocating = true
-
-            // Hide cursor during the operation for better UX
-            DispatchQueue.main.sync {
-                NSCursor.hide()
-            }
-
             // Create an event source for our synthetic events
             let eventSource = CGEventSource(stateID: .hidSystemState)
-
-            // Get points for the movement
-            let approachPoint = self.getApproachPoint(for: anchorDisplay)
-            let edgePoint = self.getDockTriggerPoint(for: anchorDisplay)
 
             // Warp to approach point first
             CGWarpMouseCursorPosition(approachPoint)
@@ -765,33 +784,45 @@ class DockMonitor: NSObject, ObservableObject {
                 Thread.sleep(forTimeInterval: 0.025)
             }
 
-            // Move mouse back to original position
+            // A warp generates no mouse event. Send the restored position too,
+            // so the Dock clears its hover/magnification state.
             CGWarpMouseCursorPosition(originalPosition)
-
-            // Clear relocating flag - resume normal event handling
-            self.isRelocating = false
-
-            // Clean up temporary event tap if we created one
-            if temporaryTapCreated {
-                self.removeTemporaryEventTap()
+            if let restoreEvent = CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved,
+                                          mouseCursorPosition: originalPosition, mouseButton: .left) {
+                restoreEvent.setIntegerValueField(.eventSourceUserData, value: self.syntheticEventMarker)
+                restoreEvent.post(tap: .cghidEventTap)
             }
 
-            // Show cursor again
             DispatchQueue.main.sync {
+                self.isRelocating = false
+                if temporaryTapCreated {
+                    self.removeTemporaryEventTap()
+                }
                 NSCursor.unhide()
             }
 
-            DispatchQueue.main.async { [weak self] in
-                self?.statusMessage = "Dock relocated to \(anchorDisplay.name)"
-
-                // Reset status after delay
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                    guard let self = self else { return }
-                    if self.isActive {
-                        self.statusMessage = "Dock Anchor Active - Monitoring mouse movement"
-                    } else {
-                        self.statusMessage = "Dock Anchor Ready"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+                guard let self else { return }
+                self.relocationInFlight = false
+                if self.relocationRequestedWhileInFlight {
+                    self.relocationRequestedWhileInFlight = false
+                    self.relocateDockToAnchoredDisplay()
+                    return
+                }
+                guard self.anchorDisplayUUID == targetUUID else { return }
+                let actual = self.getCurrentDockDisplayID()
+                if actual == anchorDisplay.id {
+                    self.statusMessage = "Dock relocation verified on \(anchorDisplay.name)"
+                } else if actual == nil {
+                    self.statusMessage = "Relocation attempted — Dock position unavailable"
+                } else if attempt < 3 {
+                    self.statusMessage = "Dock relocation unconfirmed — retrying..."
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                        guard let self, self.anchorDisplayUUID == targetUUID else { return }
+                        self.relocateDockToAnchoredDisplay(attempt: attempt + 1)
                     }
+                } else {
+                    self.statusMessage = "Could not verify Dock relocation"
                 }
             }
         }
@@ -807,127 +838,71 @@ class DockMonitor: NSObject, ObservableObject {
         // Use accessibility API to find dock window position
         let dockElement = AXUIElementCreateApplication(dockApp!.processIdentifier)
 
-        var windowsValue: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(dockElement, kAXWindowsAttribute as CFString, &windowsValue)
+        // The Dock exposes its icon strip as an AXList child, not necessarily
+        // as an AXWindow. Reading AXWindows alone can return no position.
+        var childrenValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(dockElement, kAXChildrenAttribute as CFString, &childrenValue) == .success,
+              let children = childrenValue as? [AXUIElement] else { return nil }
 
-        guard result == .success, let windows = windowsValue as? [AXUIElement], !windows.isEmpty else {
-            return nil
-        }
+        for child in children {
+            var role: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &role) == .success,
+                  role as? String == kAXListRole else { continue }
 
-        // Get the position of the first dock window
-        var positionValue: CFTypeRef?
-        let posResult = AXUIElementCopyAttributeValue(windows[0], kAXPositionAttribute as CFString, &positionValue)
+            var positionValue: CFTypeRef?
+            var sizeValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &positionValue) == .success,
+                  AXUIElementCopyAttributeValue(child, kAXSizeAttribute as CFString, &sizeValue) == .success,
+                  let positionValue, let sizeValue,
+                  CFGetTypeID(positionValue) == AXValueGetTypeID(),
+                  CFGetTypeID(sizeValue) == AXValueGetTypeID() else { continue }
 
-        guard posResult == .success else { return nil }
-
-        var position = CGPoint.zero
-        if let positionValue = positionValue, AXValueGetValue(positionValue as! AXValue, .cgPoint, &position) {
-            // Find which display contains this position
-            for display in availableDisplays {
-                if display.frame.contains(position) {
-                    return display.id
-                }
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
+                  size.width > 0, size.height > 0 else { continue }
+            let center = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+            if let display = availableDisplays.first(where: { $0.frame.contains(center) }) {
+                return display.id
             }
         }
 
         return nil
     }
 
-    /// Gets the approach point (slightly before the edge) for dock trigger animation
-    private func getApproachPoint(for display: DisplayInfo) -> CGPoint {
-        let frame = display.frame
-        let offset: CGFloat = 50 // Start 50 pixels from the edge
-        let xPosition = CursorXPosition(rawValue: AppSettings.shared.cursorPosition.rawValue) ?? .center
-        let offsetValue = CGFloat(AppSettings.shared.cursorOffset)
-
+    private func exposedTriggerPoint(for display: DisplayInfo) -> CGPoint? {
+        let edge: RelocationGeometry.Edge
+        let preferred: CGFloat
         switch dockPosition {
         case .bottom:
-            var xPos: CGFloat
-            switch xPosition {
-            case .left:
-                xPos = frame.minX + offsetValue
-            case .center:
-                xPos = frame.midX
-            case .right:
-                xPos = frame.maxX - offsetValue
+            edge = .bottom
+            switch AppSettings.shared.cursorPosition {
+            case .left: preferred = display.frame.minX + CGFloat(AppSettings.shared.cursorOffset)
+            case .center: preferred = display.frame.midX
+            case .right: preferred = display.frame.maxX - CGFloat(AppSettings.shared.cursorOffset)
             }
-            return CGPoint(x: xPos, y: frame.maxY - offset)
-        case .left:
-            return CGPoint(x: frame.minX + offset, y: frame.midY)
-        case .right:
-            return CGPoint(x: frame.maxX - offset, y: frame.midY)
+        case .left: edge = .left; preferred = display.frame.midY
+        case .right: edge = .right; preferred = display.frame.midY
         }
+        return RelocationGeometry.target(frame: display.frame,
+            others: availableDisplays.filter { $0.id != display.id }.map(\.frame),
+            edge: edge, preferred: preferred)
     }
 
-    /// Gets a point past the edge to create "pressure" against the screen edge
-    private func getPastEdgePoint(for display: DisplayInfo) -> CGPoint {
-        let frame = display.frame
-        let overshoot: CGFloat = 20 // Try to move 20 pixels past the edge
-        let xPosition = CursorXPosition(rawValue: AppSettings.shared.cursorPosition.rawValue) ?? .center
-        let offsetValue = CGFloat(AppSettings.shared.cursorOffset)
-
-        switch dockPosition {
-        case .bottom:
-            var xPos: CGFloat
-            switch xPosition {
-            case .left:
-                xPos = frame.minX + offsetValue
-            case .center:
-                xPos = frame.midX
-            case .right:
-                xPos = frame.maxX - offsetValue
-            }
-            return CGPoint(x: xPos, y: frame.maxY + overshoot)
-        case .left:
-            return CGPoint(x: frame.minX - overshoot, y: frame.midY)
-        case .right:
-            return CGPoint(x: frame.maxX + overshoot, y: frame.midY)
-        }
-    }
-
-    /// Gets the point in the dock trigger zone for a display
-    private func getDockTriggerPoint(for display: DisplayInfo) -> CGPoint {
-        let frame = display.frame
-        let xPosition = CursorXPosition(rawValue: AppSettings.shared.cursorPosition.rawValue) ?? .center
-        let offsetValue = CGFloat(AppSettings.shared.cursorOffset)
-
-        switch dockPosition {
-        case .bottom:
-            var xPos: CGFloat
-            switch xPosition {
-            case .left:
-                xPos = frame.minX + offsetValue
-            case .center:
-                xPos = frame.midX
-            case .right:
-                xPos = frame.maxX - offsetValue
-            }
-            // Bottom edge of the display
-            return CGPoint(x: xPos, y: frame.maxY - 1)
-        case .left:
-            // Left center of the display, at the very edge
-            return CGPoint(x: frame.minX + 1, y: frame.midY)
-        case .right:
-            // Right center of the display, at the very edge
-            return CGPoint(x: frame.maxX - 1, y: frame.midY)
-        }
-    }
-    
     private func handleMouseEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        guard type == .mouseMoved else {
+        guard type == .mouseMoved || type == .leftMouseDragged
+                || type == .rightMouseDragged || type == .otherMouseDragged else {
             return Unmanaged.passUnretained(event)
         }
 
-        // During dock relocation, suppress mouse events from real hardware
-        // But allow our own synthetic events to pass through
+        // Posted restore events may arrive after relocation has ended. Let them
+        // reach the Dock even when the original pointer was at a blocked edge.
+        if event.getIntegerValueField(.eventSourceUserData) == syntheticEventMarker {
+            return Unmanaged.passUnretained(event)
+        }
+
         if isRelocating {
-            // Check if this is one of our synthetic events by looking for our marker
-            let userData = event.getIntegerValueField(.eventSourceUserData)
-            if userData == syntheticEventMarker {
-                // This is our synthetic event - let it through
-                return Unmanaged.passUnretained(event)
-            }
-            // This is a real hardware event - discard it
             return nil
         }
 

@@ -632,6 +632,13 @@ struct SettingsView: View {
                         Toggle("Auto-Move Dock", isOn: $appSettings.autoRelocateDock)
                             .font(.callout)
                             .toggleStyle(.switch)
+                        Toggle("Move Dock After Wake or Unlock", isOn: $appSettings.relocateAfterWake)
+                            .font(.callout)
+                            .toggleStyle(.switch)
+                            .disabled(!appSettings.autoRelocateDock)
+                        Text("Moves the pointer briefly. Leave off for apps that work while your Mac is locked; protection stays active.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                         HStack {
                             Text("Default Anchor")
                                 .font(.callout)
@@ -837,6 +844,7 @@ struct PermissionHelpSheet: View {
     }
 }
 
+#if !DOCKANCHOR_COMMAND_LINE_BUILD
 #Preview {
     ContentView()
         .environment(\.managedObjectContext, PersistenceController.preview.container.viewContext)
@@ -845,3 +853,5 @@ struct PermissionHelpSheet: View {
         .environmentObject(UpdateChecker())
 }
 
+
+#endif
