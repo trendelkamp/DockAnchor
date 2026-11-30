@@ -102,6 +102,20 @@ class DockMonitor: NSObject, ObservableObject {
     private var permissionCheckTimer: Timer?
     private var pendingRelocationWork: DispatchWorkItem?
 
+    // MARK: - Dock Watchdog
+    /// Periodically checks that the Dock is still on the anchor display and moves it back
+    /// if it slipped away (e.g. through an edge the event tap could not block).
+    private var dockWatchdogTimer: Timer?
+    /// Watchdog check interval.
+    private let dockWatchdogInterval: TimeInterval = 1.0
+    /// Consecutive checks that found the Dock off the anchor display.
+    private var dockOffAnchorChecks = 0
+    /// Watchdog relocations since the Dock was last seen on the anchor display.
+    private var watchdogRelocationAttempts = 0
+    /// Stop retrying after this many relocations that did not bring the Dock back,
+    /// so the cursor isn't warped over and over when relocation can't succeed.
+    private let maxWatchdogRelocationAttempts = 3
+
     /// Gets the current anchor display ID (derived from UUID)
     private var anchorDisplayID: CGDirectDisplayID {
         return availableDisplays.first { $0.uuid == anchorDisplayUUID }?.id ?? CGMainDisplayID()
@@ -608,6 +622,7 @@ class DockMonitor: NSObject, ObservableObject {
         isMonitoring = true
         startPermissionMonitoring()
         DispatchQueue.main.async { [weak self] in
+            self?.startDockWatchdog()
             self?.isActive = true
             self?.statusMessage = "Dock Anchor Active - Monitoring mouse movement"
         }
@@ -615,6 +630,7 @@ class DockMonitor: NSObject, ObservableObject {
 
     func stopMonitoring() {
         stopPermissionMonitoring()
+        stopDockWatchdog()
         guard isMonitoring else { return }
 
         isMonitoring = false
@@ -809,9 +825,104 @@ class DockMonitor: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Dock Watchdog
+
+    private func startDockWatchdog() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        dockWatchdogTimer?.invalidate()
+        dockOffAnchorChecks = 0
+        watchdogRelocationAttempts = 0
+        let timer = Timer(timeInterval: dockWatchdogInterval, repeats: true) { [weak self] _ in
+            self?.checkDockOnAnchorDisplay()
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        dockWatchdogTimer = timer
+    }
+
+    private func stopDockWatchdog() {
+        let stop = { [weak self] in
+            self?.dockWatchdogTimer?.invalidate()
+            self?.dockWatchdogTimer = nil
+        }
+        if Thread.isMainThread { stop() } else { DispatchQueue.main.async(execute: stop) }
+    }
+
+    /// Moves the Dock back if it has left the anchor display. The event tap blocks the
+    /// usual trigger, but the Dock can still slip away (drags, corners, other edges);
+    /// without this check it would stay there until the user moved it back by hand.
+    private func checkDockOnAnchorDisplay() {
+        guard isMonitoring, AppSettings.shared.autoRelocateDock else { return }
+        // Don't interfere with a relocation that is running or already scheduled.
+        guard !isRelocating, pendingRelocationWork == nil else { return }
+        guard availableDisplays.count > 1,
+              availableDisplays.contains(where: { $0.id == anchorDisplayID }) else { return }
+
+        guard let dockDisplay = getCurrentDockDisplayID() else {
+            // Position unknown: don't guess, and don't move the cursor.
+            dockOffAnchorChecks = 0
+            return
+        }
+
+        if dockDisplay == anchorDisplayID {
+            dockOffAnchorChecks = 0
+            watchdogRelocationAttempts = 0
+            return
+        }
+
+        // Relocation warps the cursor; never do that while the user holds a mouse button
+        // (dragging a file or window). Check again once the button is released.
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+
+        dockOffAnchorChecks += 1
+        // Require two consecutive sightings so a Dock that is just switching displays,
+        // or a display reconfiguration in progress, doesn't trigger a relocation.
+        guard dockOffAnchorChecks >= 2 else { return }
+        guard watchdogRelocationAttempts < maxWatchdogRelocationAttempts else { return }
+
+        dockOffAnchorChecks = 0
+        watchdogRelocationAttempts += 1
+        relocateDockToAnchoredDisplay()
+    }
+
+    /// Returns the ID of the display whose frame contains the center of `rect`, if any.
+    /// All frames are in global display coordinates (`CGDisplayBounds`, origin top-left).
+    static func displayID(containingCenterOf rect: CGRect,
+                          displays: [(id: CGDirectDisplayID, frame: CGRect)]) -> CGDirectDisplayID? {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        return displays.first { $0.frame.contains(center) }?.id
+    }
+
+    /// Finds the Dock's display from its window at the Dock window level.
+    /// Works inside the App Sandbox and without Screen Recording permission,
+    /// because only window bounds and owner are read.
+    private func getDockDisplayIDFromWindowList() -> CGDirectDisplayID? {
+        guard let windowList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
+        let dockWindows = windowList.filter {
+            ($0[kCGWindowOwnerName as String] as? String) == "Dock" &&
+            ($0[kCGWindowLayer as String] as? Int) == dockLevel
+        }
+        // The Dock keeps exactly one window at this level, on the display that shows the Dock.
+        // Anything else is unexpected; report "unknown" rather than guess.
+        guard dockWindows.count == 1,
+              let boundsDict = dockWindows[0][kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+            return nil
+        }
+        return Self.displayID(containingCenterOf: bounds,
+                              displays: availableDisplays.map { ($0.id, $0.frame) })
+    }
+
     /// Gets the display ID where the dock is currently located
     private func getCurrentDockDisplayID() -> CGDirectDisplayID? {
-        // Find the Dock application and get its window position
+        if let displayID = getDockDisplayIDFromWindowList() {
+            return displayID
+        }
+
+        // Fallback: Accessibility API
         let dockApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
 
         guard dockApp != nil else { return nil }
