@@ -1,8 +1,8 @@
 # DockAnchor
 
-![Github All Releases](https://img.shields.io/github/downloads/bwya77/dockanchor/total.svg)
-
 A macOS app that prevents the dock from moving between displays in multi-monitor setups.
+
+> **Maintained fork.** The original project by [Bradley Wyatt (bwya77)](https://github.com/bwya77/DockAnchor) was archived in December 2026. This fork continues it with fixes for open issues and pull requests from the original repository. All credit for the original app goes to Bradley.
 
   <table>
     <tr>
@@ -13,28 +13,9 @@ A macOS app that prevents the dock from moving between displays in multi-monitor
 
 ## Download
 
-### Install from Releases
+👉 [**Download the latest release**](https://github.com/trendelkamp/DockAnchor/releases/latest)
 
- 👉 [**Download Apple Signed App**](https://github.com/bwya77/DockAnchor/releases/latest)
-
-### Install via Homebrew
-
-1. Tap the repository:
-
-```bash
-brew tap bwya77/tap
-```
-2. Install DockAnchor:
-
-```bash
-brew install --cask dockanchor
-```
-
-3. (Optional) To upgrade later:
-
-```bash
-brew upgrade --cask dockanchor
-```
+The Homebrew tap `bwya77/tap` still installs the original 2.1.0 release, without the fixes from this fork.
 
 ## Problem
 
@@ -152,7 +133,8 @@ This approach is superior to dock-killing scripts because:
 ## Technical Details
 
 ### System Requirements
-- macOS 10.15 (Catalina) or later
+- macOS 14 (Sonoma) or later
+- Apple Silicon or Intel (universal binary)
 - **Accessibility permissions (required)**
 - Multiple displays (for the feature to be useful)
 
