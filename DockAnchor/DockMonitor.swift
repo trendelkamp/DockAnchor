@@ -1073,7 +1073,7 @@ class DockMonitor: NSObject, ObservableObject {
         let location = event.location
 
         // Check if mouse is approaching dock trigger zone on non-anchor displays
-        if shouldBlockDockMovement(at: location) {
+        if shouldBlockDockMovement(at: location, event: event) {
             // Block the event by not passing it through
             return nil
         }
@@ -1081,7 +1081,7 @@ class DockMonitor: NSObject, ObservableObject {
         return Unmanaged.passUnretained(event)
     }
     
-    private func shouldBlockDockMovement(at location: CGPoint) -> Bool {
+    private func shouldBlockDockMovement(at location: CGPoint, event: CGEvent? = nil) -> Bool {
         // Check if mouse is in dock trigger zone of non-anchor displays
         for display in availableDisplays {
             if display.id == anchorDisplayID { continue }
@@ -1089,11 +1089,22 @@ class DockMonitor: NSObject, ObservableObject {
             // First check if we're in a corner zone (for hot corner support)
             if isLocationInCornerZone(location: location, for: display) {
                 // Hot corner strategy:
-                // 1. Allow the first event to trigger hot corner
-                // 2. Immediately warp cursor slightly away from edge to prevent dock trigger
-                // 3. Block all subsequent events
-                
+                // 1. Corners without a hot corner are blocked like the rest of the edge.
+                // 2. For a configured hot corner, let the first event through so the hot
+                //    corner fires, but without its push into the edge: macOS moves the
+                //    Dock when the pointer keeps pushing against the edge, and that one
+                //    event was enough to move it (seen with a bottom-right hot corner).
+                // 3. Immediately warp cursor slightly away from edge and block the rest.
+                let corner = Self.screenCorner(of: location, in: display.frame)
+                guard Self.isHotCornerConfigured(corner) else {
+                    currentlyInCorner = false
+                    return true
+                }
+
                 if !currentlyInCorner {
+                    if let event {
+                        Self.removeEdgePush(from: event, dockPosition: dockPosition)
+                    }
                     // Just entered corner zone
                     currentlyInCorner = true
                     
@@ -1129,6 +1140,45 @@ class DockMonitor: NSObject, ObservableObject {
         return false
     }
     
+    enum ScreenCorner: String {
+        case topLeft = "tl", topRight = "tr", bottomLeft = "bl", bottomRight = "br"
+    }
+
+    /// The display corner nearest to `location` (global display coordinates, origin top-left).
+    static func screenCorner(of location: CGPoint, in frame: CGRect) -> ScreenCorner {
+        let left = location.x < frame.midX
+        let top = location.y < frame.midY
+        switch (top, left) {
+        case (true, true): return .topLeft
+        case (true, false): return .topRight
+        case (false, true): return .bottomLeft
+        case (false, false): return .bottomRight
+        }
+    }
+
+    /// Whether a hot corner action is set for `corner` (System Settings → Desktop & Dock →
+    /// Hot Corners). The Dock stores it as `wvous-<corner>-corner`; 0 and 1 mean no action.
+    static func isHotCornerConfigured(_ corner: ScreenCorner,
+                                      action: (String) -> Int? = { key in
+                                          CFPreferencesAppSynchronize("com.apple.dock" as CFString)
+                                          return CFPreferencesCopyAppValue(key as CFString, "com.apple.dock" as CFString) as? Int
+                                      }) -> Bool {
+        guard let value = action("wvous-\(corner.rawValue)-corner") else { return false }
+        return value > 1
+    }
+
+    /// Removes the movement toward the Dock edge from `event`, keeping its position.
+    static func removeEdgePush(from event: CGEvent, dockPosition: DockPosition) {
+        switch dockPosition {
+        case .bottom:
+            event.setIntegerValueField(.mouseEventDeltaY, value: 0)
+            event.setDoubleValueField(.mouseEventDeltaY, value: 0)
+        case .left, .right:
+            event.setIntegerValueField(.mouseEventDeltaX, value: 0)
+            event.setDoubleValueField(.mouseEventDeltaX, value: 0)
+        }
+    }
+
     /// Warps the cursor slightly away from the screen edge to prevent dock trigger
     private func warpCursorAwayFromEdge(from location: CGPoint, display: DisplayInfo) {
         let offset: CGFloat = 15  // Move 15px away from edge
