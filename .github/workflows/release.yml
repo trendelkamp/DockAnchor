@@ -1,9 +1,11 @@
 name: Release
 
+# Releases are currently built, signed and notarized locally and uploaded with
+# `gh release create`. This workflow needs the signing certificate and Apple
+# credentials as repository secrets, which this fork does not have yet, so it
+# only runs when started by hand instead of on every v* tag.
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
