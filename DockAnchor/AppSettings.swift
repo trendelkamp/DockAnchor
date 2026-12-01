@@ -176,7 +176,54 @@ class AppSettings: ObservableObject {
         }
     }
     
+    // MARK: - Migration from the original bundle identifier
+
+    /// Bundle identifier of the original app (bwya77/DockAnchor, up to 2.2.1).
+    static let legacyBundleIdentifier = "bwyatt.DockAnchor"
+    private static let legacyMigrationDoneKey = "didMigrateLegacySettings"
+
+    /// Copies DockAnchor's own settings from `legacy` into `defaults`. Keys that already
+    /// exist in `defaults` are kept, and system keys (window frames, status item
+    /// positions) are skipped. Returns the copied keys.
+    @discardableResult
+    static func migrateLegacySettings(from legacy: [String: Any], into defaults: UserDefaults) -> [String] {
+        let systemPrefixes = ["NS", "Apple", "com.apple."]
+        var copied: [String] = []
+        for (key, value) in legacy.sorted(by: { $0.key < $1.key }) {
+            guard !systemPrefixes.contains(where: { key.hasPrefix($0) }),
+                  defaults.object(forKey: key) == nil else { continue }
+            defaults.set(value, forKey: key)
+            copied.append(key)
+        }
+        return copied
+    }
+
+    /// One-time import of settings saved under the original bundle identifier, so
+    /// changing the identifier keeps the user's anchor display, profiles and options.
+    /// Re-registers "Start at Login", which macOS tracks per bundle identifier.
+    private static func migrateFromLegacyBundleIdentifierIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard Bundle.main.bundleIdentifier != legacyBundleIdentifier,
+              !defaults.bool(forKey: legacyMigrationDoneKey) else { return }
+        defaults.set(true, forKey: legacyMigrationDoneKey)
+
+        let legacyDomain = legacyBundleIdentifier as CFString
+        guard let keys = CFPreferencesCopyKeyList(legacyDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String],
+              !keys.isEmpty,
+              let legacy = CFPreferencesCopyMultiple(keys as CFArray, legacyDomain,
+                                                     kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String: Any]
+        else { return }
+
+        migrateLegacySettings(from: legacy, into: defaults)
+
+        if (legacy["startAtLogin"] as? Bool) == true, SMAppService.mainApp.status != .enabled {
+            try? SMAppService.mainApp.register()
+        }
+    }
+
     init() {
+        Self.migrateFromLegacyBundleIdentifierIfNeeded()
+
         // Check actual login item status from system
         let actualLoginStatus = SMAppService.mainApp.status == .enabled
         self.startAtLogin = actualLoginStatus

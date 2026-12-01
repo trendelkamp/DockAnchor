@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import DockAnchor
 
@@ -112,5 +113,30 @@ struct DockAnchorTests {
     @Test func malformedVersionStringsAreNotTreatedAsNewer() {
         #expect(UpdateChecker.isVersionNewer("not-a-version", than: "2.1.0") == false)
         #expect(UpdateChecker.isVersionNewer("2.1.0", than: "not-a-version") == false)
+    }
+
+    // MARK: - Migration from the original bundle identifier
+
+    @Test func legacySettingsAreCopiedWithoutOverwritingOrSystemKeys() throws {
+        let suite = "DockAnchorTests.migration.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "hideFromDock")
+
+        let legacy: [String: Any] = [
+            "selectedDisplayUUID": "9588FAFC-SN78327",
+            "hideFromDock": true,
+            "cursorOffset": 80.0,
+            "NSWindow Frame main": "0 0 420 680",
+            "com.apple.something": 1,
+        ]
+        let copied = AppSettings.migrateLegacySettings(from: legacy, into: defaults)
+
+        #expect(copied == ["cursorOffset", "selectedDisplayUUID"])
+        #expect(defaults.string(forKey: "selectedDisplayUUID") == "9588FAFC-SN78327")
+        #expect(defaults.double(forKey: "cursorOffset") == 80.0)
+        #expect(defaults.bool(forKey: "hideFromDock") == false)
+        #expect(defaults.object(forKey: "NSWindow Frame main") == nil)
+        #expect(defaults.object(forKey: "com.apple.something") == nil)
     }
 }
