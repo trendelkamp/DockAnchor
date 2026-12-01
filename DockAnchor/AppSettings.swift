@@ -66,10 +66,13 @@ class AppSettings: ObservableObject {
 
     @Published var startAtLogin: Bool {
         didSet {
+            guard !isRevertingLoginItem else { return }
             UserDefaults.standard.set(startAtLogin, forKey: "startAtLogin")
             updateLoginItem()
         }
     }
+    /// Set while the switch is put back after a failed (un)registration.
+    private var isRevertingLoginItem = false
     
     @Published var runInBackground: Bool {
         didSet {
@@ -290,7 +293,14 @@ class AppSettings: ObservableObject {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            print("Failed to update login item: \(error)")
+            // Registration failed (e.g. not approved in Login Items): show the real
+            // state instead of leaving the switch on (from sbarer/DockAnchor).
+            print("Failed to update login item: \(error) - reverting the switch")
+            let actual = SMAppService.mainApp.status == .enabled
+            isRevertingLoginItem = true
+            startAtLogin = actual
+            isRevertingLoginItem = false
+            UserDefaults.standard.set(actual, forKey: "startAtLogin")
         }
     }
 

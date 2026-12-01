@@ -101,6 +101,8 @@ class DockMonitor: NSObject, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var permissionCheckTimer: Timer?
     private var pendingRelocationWork: DispatchWorkItem?
+    /// Set when monitoring was stopped for sleep, so it is restarted after wake.
+    private var resumeMonitoringAfterWake = false
 
     // MARK: - Dock Watchdog
     /// Periodically checks that the Dock is still on the anchor display and moves it back
@@ -273,6 +275,30 @@ class DockMonitor: NSObject, ObservableObject {
                 guard let self = self else { return }
                 if AppSettings.shared.activeProfileID == nil {
                     self.applyDefaultAnchorIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
+
+        // Stop the event tap before sleep and recreate it after wake. A tap that lives
+        // across sleep can come back invalid, which left the Dock unprotected.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.isMonitoring else { return }
+                self.resumeMonitoringAfterWake = true
+                self.stopMonitoring()
+            }
+            .store(in: &cancellables)
+
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.resumeMonitoringAfterWake else { return }
+                // Give the display and input systems a moment to come back.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    guard let self, self.resumeMonitoringAfterWake else { return }
+                    self.resumeMonitoringAfterWake = false
+                    self.startMonitoring()
                 }
             }
             .store(in: &cancellables)
@@ -562,14 +588,25 @@ class DockMonitor: NSObject, ObservableObject {
             return
         }
 
-        // Check if the event tap is still valid
-        if let tap = eventTap, !CFMachPortIsValid(tap) {
-            DispatchQueue.main.async { [weak self] in
-                self?.statusMessage = "Event tap invalidated - stopping monitoring"
-                self?.stopMonitoring()
+        // A tap can become invalid (e.g. across sleep) or stay disabled. Recreate it
+        // instead of stopping, so protection doesn't silently end until the next launch.
+        if let tap = eventTap {
+            if !CFMachPortIsValid(tap) {
+                DispatchQueue.main.async { [weak self] in
+                    self?.restartMonitoring(reason: "Event tap invalidated")
+                }
+            } else if !CGEvent.tapIsEnabled(tap: tap) && !isRelocating {
+                CGEvent.tapEnable(tap: tap, enable: true)
             }
-            return
         }
+    }
+
+    /// Tears down and recreates the event tap while keeping protection on.
+    private func restartMonitoring(reason: String) {
+        guard isMonitoring else { return }
+        stopMonitoring()
+        startMonitoring()
+        statusMessage = "\(reason) - protection restarted"
     }
 
     func startMonitoring() {

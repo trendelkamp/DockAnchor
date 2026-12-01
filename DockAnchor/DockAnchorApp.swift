@@ -18,20 +18,9 @@ class WindowHiderDelegate: NSObject, NSWindowDelegate {
     
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
-        
-        // If the setting is enabled, hide the app from dock when window is closed
-        if appSettings?.hideFromDock == true {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                NSApp.setActivationPolicy(.accessory)
-                
-                // Force a dock refresh
-                DistributedNotificationCenter.default().post(
-                    name: NSNotification.Name("com.apple.dock.refresh"),
-                    object: nil
-                )
-            }
-        }
-        
+        // The activation policy is not switched here: with "Hide from Dock" the app
+        // stays .accessory the whole time. Switching policies back and forth can
+        // invalidate the status item scene and crash the app (sbarer/DockAnchor).
         return false
     }
 }
@@ -198,8 +187,10 @@ class ApplicationDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // Set activation policy based on hideFromDock setting
         let newPolicy: NSApplication.ActivationPolicy = appSettings.hideFromDock ? .accessory : .regular
 
-        // Set the activation policy
-        NSApp.setActivationPolicy(newPolicy)
+        // Only switch when the policy actually changes (see WindowHiderDelegate).
+        if NSApp.activationPolicy() != newPolicy {
+            NSApp.setActivationPolicy(newPolicy)
+        }
 
         // Force the change to take effect immediately
         DispatchQueue.main.async { [weak self] in
@@ -210,12 +201,6 @@ class ApplicationDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
             // Ensure menu bar is visible (especially important when hiding from dock)
             self?.menuBarManager.ensureStatusBarVisible()
-
-            // Force a dock refresh by sending a notification
-            DistributedNotificationCenter.default().post(
-                name: NSNotification.Name("com.apple.dock.refresh"),
-                object: nil
-            )
         }
     }
 }
@@ -619,18 +604,14 @@ class MenuBarManager: NSObject, ObservableObject {
     
     @objc func showMainWindow() {
         // Always restore the dock icon when showing the window (unless hideFromDock is set)
-        if !(appSettings?.hideFromDock ?? false) {
+        // An .accessory app can activate and show windows, so with "Hide from Dock"
+        // the policy is left alone. Only switch if it actually differs.
+        if !(appSettings?.hideFromDock ?? false), NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }
 
         // Activate the app - this is crucial for bringing it to foreground
         NSApp.activate(ignoringOtherApps: true)
-
-        // Force a dock refresh
-        DistributedNotificationCenter.default().post(
-            name: NSNotification.Name("com.apple.dock.refresh"),
-            object: nil
-        )
 
         // Find and show the main window - look for any suitable window
         for window in NSApp.windows {
