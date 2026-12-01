@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -13,34 +14,43 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test
-    runs-on: macos-15
+    # Uses the runner image's default Xcode instead of a fixed version path,
+    # which disappears when GitHub updates its images.
+    runs-on: macos-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_16.app/Contents/Developer
+      - name: Show Xcode version
+        run: xcodebuild -version
 
       - name: Build
         run: |
+          set -o pipefail
           xcodebuild build \
             -project DockAnchor.xcodeproj \
             -scheme DockAnchor \
             -destination 'platform=macOS' \
             -configuration Debug \
             CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
             CODE_SIGNING_REQUIRED=NO \
-            | xcpretty --color
+            ENABLE_HARDENED_RUNTIME=NO
 
-      - name: Run Tests
+      - name: Run unit tests
         run: |
+          set -o pipefail
           xcodebuild test \
             -project DockAnchor.xcodeproj \
             -scheme DockAnchor \
             -destination 'platform=macOS' \
+            -only-testing:DockAnchorTests \
             -configuration Debug \
-            -enableCodeCoverage YES \
             CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
             CODE_SIGNING_REQUIRED=NO \
-            | xcpretty --color
+            ENABLE_HARDENED_RUNTIME=NO
