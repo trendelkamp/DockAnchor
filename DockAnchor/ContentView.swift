@@ -746,13 +746,13 @@ struct SettingsView: View {
             // Footer
             VStack(spacing: 4) {
                 Button(action: {
-                    if let url = URL(string: "https://buymeacoffee.com/bwya77") {
+                    if let url = URL(string: "https://paypal.me/Trendelkamp") {
                         NSWorkspace.shared.open(url)
                     }
                 }) {
                     HStack(spacing: 4) {
                         Text("☕")
-                        Text("Buy Me a Coffee")
+                        Text("Support DockAnchor")
                     }
                 }
                 .buttonStyle(.link)

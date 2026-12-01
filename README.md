@@ -196,12 +196,6 @@ For issues, feature requests, or questions:
 - Include steps to reproduce any problems
 - Check the troubleshooting section above first
 
+## Support
 
-If you find my work helpful, please consider:
-
-<a href="https://www.buymeacoffee.com/bwya77" style="margin-right: 10px;">
-    <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" />
-</a>
-<a href="https://github.com/sponsors/bwya77">
-    <img src="https://img.shields.io/badge/sponsor-30363D?style=for-the-badge&logo=GitHub-Sponsors&logoColor=#EA4AAA" />
-</a>
+If DockAnchor helps you, you can support its maintenance via [PayPal](https://paypal.me/Trendelkamp).

@@ -398,14 +398,14 @@ class MenuBarManager: NSObject, ObservableObject {
         updateMenuItem.target = self
         menu.addItem(updateMenuItem)
 
-        // Buy Me a Coffee
-        let coffeeMenuItem = NSMenuItem(
-            title: "Buy Me a Coffee ☕",
-            action: #selector(openBuyMeACoffee),
+        // Support (donation)
+        let supportMenuItem = NSMenuItem(
+            title: "Support DockAnchor (PayPal) ☕",
+            action: #selector(openSupport),
             keyEquivalent: ""
         )
-        coffeeMenuItem.target = self
-        menu.addItem(coffeeMenuItem)
+        supportMenuItem.target = self
+        menu.addItem(supportMenuItem)
 
         // Feedback & Issues
         let feedbackMenuItem = NSMenuItem(
@@ -605,8 +605,8 @@ class MenuBarManager: NSObject, ObservableObject {
         updateChecker?.checkForUpdates(isManual: true)
     }
 
-    @objc private func openBuyMeACoffee() {
-        if let url = URL(string: "https://buymeacoffee.com/bwya77") {
+    @objc private func openSupport() {
+        if let url = URL(string: "https://paypal.me/Trendelkamp") {
             NSWorkspace.shared.open(url)
         }
     }
