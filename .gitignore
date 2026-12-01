@@ -76,3 +76,8 @@ fastlane/test_output
 agents/
 CLAUDE.md
 .claude
+
+## Local release artifacts
+/DockAnchor.app/
+/DockAnchor.zip
+*.profraw
