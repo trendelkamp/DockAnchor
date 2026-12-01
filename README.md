@@ -15,7 +15,15 @@ A macOS app that prevents the dock from moving between displays in multi-monitor
 
 👉 [**Download the latest release**](https://github.com/trendelkamp/DockAnchor/releases/latest)
 
-The Homebrew tap `bwya77/tap` still installs the original 2.1.0 release, without the fixes from this fork.
+### Install via Homebrew
+
+```bash
+brew tap trendelkamp/tap
+brew trust trendelkamp/tap
+brew install --cask trendelkamp/tap/dockanchor
+```
+
+If you installed the original cask, remove it first: `brew uninstall --cask bwya77/tap/dockanchor`. The `bwya77/tap` cask still installs the original 2.1.0 release, without the fixes from this fork.
 
 ## Problem
 
