@@ -78,4 +78,39 @@ struct DockAnchorTests {
             frame: ultrawide, others: [], edge: .bottom, preferred: 0)
             == CGPoint(x: 1920, y: 1599))
     }
+
+    // MARK: - UpdateChecker.isVersionNewer (from bwya77/DockAnchor#32)
+
+    @Test func patchBumpWithMatchingComponentCountIsDetected() {
+        #expect(UpdateChecker.isVersionNewer("2.1.1", than: "2.1.0") == true)
+    }
+
+    @Test func patchBumpAgainstShorterCurrentVersionIsDetected() {
+        #expect(UpdateChecker.isVersionNewer("2.1.5", than: "2.1") == true)
+    }
+
+    @Test func shorterLatestVersionIsNotTreatedAsOlder() {
+        #expect(UpdateChecker.isVersionNewer("2.1", than: "2.1.5") == false)
+    }
+
+    @Test func majorVersionBumpIsDetectedRegardlessOfComponentCount() {
+        #expect(UpdateChecker.isVersionNewer("2.0.0", than: "1.5") == true)
+    }
+
+    @Test func identicalVersionsAreNotNewer() {
+        #expect(UpdateChecker.isVersionNewer("2.1.0", than: "2.1.0") == false)
+    }
+
+    @Test func olderVersionIsNotNewer() {
+        #expect(UpdateChecker.isVersionNewer("2.0.9", than: "2.1.0") == false)
+    }
+
+    @Test func doubleDigitMinorVersionComparesNumericallyNotLexically() {
+        #expect(UpdateChecker.isVersionNewer("1.10", than: "1.9") == true)
+    }
+
+    @Test func malformedVersionStringsAreNotTreatedAsNewer() {
+        #expect(UpdateChecker.isVersionNewer("not-a-version", than: "2.1.0") == false)
+        #expect(UpdateChecker.isVersionNewer("2.1.0", than: "not-a-version") == false)
+    }
 }

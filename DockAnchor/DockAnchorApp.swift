@@ -603,7 +603,7 @@ class MenuBarManager: NSObject, ObservableObject {
     }
 
     @objc private func openFeedback() {
-        if let url = URL(string: "https://github.com/bwya77/DockAnchor") {
+        if let url = URL(string: "https://github.com/trendelkamp/DockAnchor") {
             NSWorkspace.shared.open(url)
         }
     }
