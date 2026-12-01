@@ -98,6 +98,15 @@ class ApplicationDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var menuBarManager: MenuBarManager { MenuBarManager.shared }
     private var updateChecker: UpdateChecker { UpdateChecker.shared }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Info.plist launches the app as a regular (Dock) app. Switch to accessory
+        // before launch finishes, so "Hide from Dock" also holds at login (#31);
+        // waiting for didFinishLaunching lets the icon appear first.
+        if appSettings.hideFromDock {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // CRITICAL: Initialize everything here, not in onAppear
         // This ensures the app works correctly when launched at login
@@ -603,7 +612,7 @@ class MenuBarManager: NSObject, ObservableObject {
     }
 
     @objc private func openFeedback() {
-        if let url = URL(string: "https://github.com/bwya77/DockAnchor") {
+        if let url = URL(string: "https://github.com/trendelkamp/DockAnchor") {
             NSWorkspace.shared.open(url)
         }
     }
