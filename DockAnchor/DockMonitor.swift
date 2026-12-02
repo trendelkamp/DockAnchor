@@ -427,6 +427,16 @@ class DockMonitor: NSObject, ObservableObject {
     }
     
     private func validateCurrentAnchorDisplay() {
+        // The saved anchor (chosen by the user or set by a profile) wins whenever its display is
+        // in the list. The branches below only pick a stand-in while it is missing. Before, only
+        // the .addFlag handler switched back to the saved anchor, so a stand-in picked from a
+        // partial list (displays can wake one at a time) could stay after the saved display was
+        // back, and the next relocation moved the Dock to the stand-in.
+        if let savedUUID = getCurrentUUID(matching: AppSettings.shared.selectedDisplayUUID) {
+            anchorDisplayUUID = savedUUID
+            return
+        }
+
         // If there's only one display, use it temporarily — but DON'T persist to AppSettings.
         // On wake from sleep, displays come back online one at a time; overwriting
         // selectedDisplayUUID here would permanently corrupt the user's saved preference
