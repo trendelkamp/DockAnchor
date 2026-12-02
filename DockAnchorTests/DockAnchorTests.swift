@@ -140,33 +140,19 @@ struct DockAnchorTests {
         #expect(defaults.object(forKey: "com.apple.something") == nil)
     }
 
-    // MARK: - Hot corners (Dock switched displays from a bottom-right hot corner)
+    // MARK: - Corners (a bottom-right hot corner moved the Dock to another display)
 
-    @Test func cornerIsMappedFromLocation() {
+    @Test func triggerZoneIncludesCorners() {
         let right = CGRect(x: 3840, y: 0, width: 3840, height: 2160)
-        #expect(DockMonitor.screenCorner(of: CGPoint(x: 7679, y: 2159), in: right) == .bottomRight)
-        #expect(DockMonitor.screenCorner(of: CGPoint(x: 3840, y: 2159), in: right) == .bottomLeft)
-        #expect(DockMonitor.screenCorner(of: CGPoint(x: 3840, y: 0), in: right) == .topLeft)
-        #expect(DockMonitor.screenCorner(of: CGPoint(x: 7679, y: 0), in: right) == .topRight)
-    }
-
-    @Test func onlyRealHotCornerActionsCount() {
-        let prefs: [String: Int] = ["wvous-br-corner": 14, "wvous-bl-corner": 1, "wvous-tl-corner": 0]
-        let lookup: (String) -> Int? = { prefs[$0] }
-        #expect(DockMonitor.isHotCornerConfigured(.bottomRight, action: lookup))
-        #expect(!DockMonitor.isHotCornerConfigured(.bottomLeft, action: lookup))
-        #expect(!DockMonitor.isHotCornerConfigured(.topLeft, action: lookup))
-        #expect(!DockMonitor.isHotCornerConfigured(.topRight, action: lookup))
-    }
-
-    @Test func edgePushIsRemovedButPositionKept() throws {
-        let event = try #require(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
-                                         mouseCursorPosition: CGPoint(x: 7679, y: 2159), mouseButton: .left))
-        event.setIntegerValueField(.mouseEventDeltaX, value: 40)
-        event.setIntegerValueField(.mouseEventDeltaY, value: 25)
-        DockMonitor.removeEdgePush(from: event, dockPosition: .bottom)
-        #expect(event.getIntegerValueField(.mouseEventDeltaY) == 0)
-        #expect(event.getIntegerValueField(.mouseEventDeltaX) == 40)
-        #expect(event.location == CGPoint(x: 7679, y: 2159))
+        let bottom = DockMonitor.dockTriggerZone(for: right, dockPosition: .bottom)
+        #expect(bottom.contains(CGPoint(x: 7679, y: 2159)))
+        #expect(bottom.contains(CGPoint(x: 3840, y: 2159)))
+        #expect(bottom.contains(CGPoint(x: 5000, y: 2150)))
+        #expect(!bottom.contains(CGPoint(x: 5000, y: 2149)))
+        #expect(!bottom.contains(CGPoint(x: 7680, y: 2159)))
+        let left = DockMonitor.dockTriggerZone(for: right, dockPosition: .left)
+        #expect(left.contains(CGPoint(x: 3840, y: 0)) && left.contains(CGPoint(x: 3840, y: 2159)))
+        let rightEdge = DockMonitor.dockTriggerZone(for: right, dockPosition: .right)
+        #expect(rightEdge.contains(CGPoint(x: 7679, y: 0)) && rightEdge.contains(CGPoint(x: 7679, y: 2159)))
     }
 }

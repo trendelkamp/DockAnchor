@@ -147,12 +147,6 @@ class DockMonitor: NSObject, ObservableObject {
         $0 | (CGEventMask(1) << CGEventMask($1.rawValue))
     }
 
-    // MARK: - Hot Corner Support
-    /// Track if we're currently in a corner zone
-    private var currentlyInCorner = false
-    /// Size of corner zones for hot corner detection (1px to match exact hot corner trigger)
-    private let cornerZoneSize: CGFloat = 1
-    
     enum DockPosition {
         case bottom, left, right
     }
@@ -1073,7 +1067,7 @@ class DockMonitor: NSObject, ObservableObject {
         let location = event.location
 
         // Check if mouse is approaching dock trigger zone on non-anchor displays
-        if shouldBlockDockMovement(at: location, event: event) {
+        if shouldBlockDockMovement(at: location) {
             // Block the event by not passing it through
             return nil
         }
@@ -1081,50 +1075,15 @@ class DockMonitor: NSObject, ObservableObject {
         return Unmanaged.passUnretained(event)
     }
     
-    private func shouldBlockDockMovement(at location: CGPoint, event: CGEvent? = nil) -> Bool {
+    private func shouldBlockDockMovement(at location: CGPoint) -> Bool {
         // Check if mouse is in dock trigger zone of non-anchor displays
         for display in availableDisplays {
             if display.id == anchorDisplayID { continue }
             
-            // First check if we're in a corner zone (for hot corner support)
-            if isLocationInCornerZone(location: location, for: display) {
-                // Hot corner strategy:
-                // 1. Corners without a hot corner are blocked like the rest of the edge.
-                // 2. For a configured hot corner, let the first event through so the hot
-                //    corner fires, but without its push into the edge: macOS moves the
-                //    Dock when the pointer keeps pushing against the edge, and that one
-                //    event was enough to move it (seen with a bottom-right hot corner).
-                // 3. Immediately warp cursor slightly away from edge and block the rest.
-                let corner = Self.screenCorner(of: location, in: display.frame)
-                guard Self.isHotCornerConfigured(corner) else {
-                    currentlyInCorner = false
-                    return true
-                }
-
-                if !currentlyInCorner {
-                    if let event {
-                        Self.removeEdgePush(from: event, dockPosition: dockPosition)
-                    }
-                    // Just entered corner zone
-                    currentlyInCorner = true
-                    
-                    // Schedule cursor warp away from edge (after hot corner triggers)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
-                        self?.warpCursorAwayFromEdge(from: location, display: display)
-                    }
-                    
-                    return false  // Allow this event for hot corner activation
-                }
-                
-                // Block all subsequent events in corner
-                return true
-            }
-            
-            // Check regular dock trigger zone (non-corner areas)
-            let triggerZone = getDockTriggerZone(for: display)
-            if triggerZone.contains(location) {
-                currentlyInCorner = false
-                
+            // The trigger zone covers the whole edge, corners included. Hot corners on
+            // this edge of other displays don't work: macOS opens the hot corner and moves
+            // the Dock from the same mouse event, so it can't pass one without the other.
+            if Self.dockTriggerZone(for: display.frame, dockPosition: dockPosition).contains(location) {
                 DispatchQueue.main.async { [weak self] in
                     self?.statusMessage = "Blocked dock movement attempt to \(display.name)"
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
@@ -1135,153 +1094,16 @@ class DockMonitor: NSObject, ObservableObject {
             }
         }
         
-        // Not in any trigger zone - single reset point
-        currentlyInCorner = false
         return false
     }
     
-    enum ScreenCorner: String {
-        case topLeft = "tl", topRight = "tr", bottomLeft = "bl", bottomRight = "br"
-    }
-
-    /// The display corner nearest to `location` (global display coordinates, origin top-left).
-    static func screenCorner(of location: CGPoint, in frame: CGRect) -> ScreenCorner {
-        let left = location.x < frame.midX
-        let top = location.y < frame.midY
-        switch (top, left) {
-        case (true, true): return .topLeft
-        case (true, false): return .topRight
-        case (false, true): return .bottomLeft
-        case (false, false): return .bottomRight
-        }
-    }
-
-    /// Whether a hot corner action is set for `corner` (System Settings → Desktop & Dock →
-    /// Hot Corners). The Dock stores it as `wvous-<corner>-corner`; 0 and 1 mean no action.
-    static func isHotCornerConfigured(_ corner: ScreenCorner,
-                                      action: (String) -> Int? = { key in
-                                          CFPreferencesAppSynchronize("com.apple.dock" as CFString)
-                                          return CFPreferencesCopyAppValue(key as CFString, "com.apple.dock" as CFString) as? Int
-                                      }) -> Bool {
-        guard let value = action("wvous-\(corner.rawValue)-corner") else { return false }
-        return value > 1
-    }
-
-    /// Removes the movement toward the Dock edge from `event`, keeping its position.
-    static func removeEdgePush(from event: CGEvent, dockPosition: DockPosition) {
+    /// The strip along `frame`'s Dock edge where the pointer would move the Dock there,
+    /// including the corners.
+    static func dockTriggerZone(for frame: CGRect, dockPosition: DockPosition) -> CGRect {
         switch dockPosition {
-        case .bottom:
-            event.setIntegerValueField(.mouseEventDeltaY, value: 0)
-            event.setDoubleValueField(.mouseEventDeltaY, value: 0)
-        case .left, .right:
-            event.setIntegerValueField(.mouseEventDeltaX, value: 0)
-            event.setDoubleValueField(.mouseEventDeltaX, value: 0)
-        }
-    }
-
-    /// Warps the cursor slightly away from the screen edge to prevent dock trigger
-    private func warpCursorAwayFromEdge(from location: CGPoint, display: DisplayInfo) {
-        let offset: CGFloat = 15  // Move 15px away from edge
-        var newLocation = location
-        
-        switch dockPosition {
-        case .bottom:
-            newLocation.y = display.frame.maxY - offset
-        case .left:
-            newLocation.x = display.frame.minX + offset
-        case .right:
-            newLocation.x = display.frame.maxX - offset
-        }
-        
-        CGWarpMouseCursorPosition(newLocation)
-    }
-    
-    /// Checks if the location is in a corner zone of the display (for hot corner support)
-    private func isLocationInCornerZone(location: CGPoint, for display: DisplayInfo) -> Bool {
-        let corners = getCornerZones(for: display)
-        return corners.contains { $0.contains(location) }
-    }
-    
-    /// Returns the corner zones for a display based on dock position
-    private func getCornerZones(for display: DisplayInfo) -> [CGRect] {
-        let size = cornerZoneSize
-        var corners: [CGRect] = []
-        
-        switch dockPosition {
-        case .bottom:
-            // Bottom-left corner
-            corners.append(CGRect(
-                x: display.frame.minX,
-                y: display.frame.maxY - size,
-                width: size,
-                height: size
-            ))
-            // Bottom-right corner
-            corners.append(CGRect(
-                x: display.frame.maxX - size,
-                y: display.frame.maxY - size,
-                width: size,
-                height: size
-            ))
-        case .left:
-            // Top-left corner
-            corners.append(CGRect(
-                x: display.frame.minX,
-                y: display.frame.minY,
-                width: size,
-                height: size
-            ))
-            // Bottom-left corner
-            corners.append(CGRect(
-                x: display.frame.minX,
-                y: display.frame.maxY - size,
-                width: size,
-                height: size
-            ))
-        case .right:
-            // Top-right corner
-            corners.append(CGRect(
-                x: display.frame.maxX - size,
-                y: display.frame.minY,
-                width: size,
-                height: size
-            ))
-            // Bottom-right corner
-            corners.append(CGRect(
-                x: display.frame.maxX - size,
-                y: display.frame.maxY - size,
-                width: size,
-                height: size
-            ))
-        }
-        
-        return corners
-    }
-    
-    private func getDockTriggerZone(for display: DisplayInfo) -> CGRect {
-        // Full edge trigger zone (corners are handled separately with time-based logic)
-        switch dockPosition {
-        case .bottom:
-            return CGRect(
-                x: display.frame.minX,
-                y: display.frame.maxY - 10,
-                width: display.frame.width,
-                height: 10
-            )
-        case .left:
-            return CGRect(
-                x: display.frame.minX,
-                y: display.frame.minY,
-                width: 10,
-                height: display.frame.height
-            )
-        case .right:
-            return CGRect(
-                x: display.frame.maxX - 10,
-                y: display.frame.minY,
-                width: 10,
-                height: display.frame.height
-            )
+        case .bottom: return CGRect(x: frame.minX, y: frame.maxY - 10, width: frame.width, height: 10)
+        case .left: return CGRect(x: frame.minX, y: frame.minY, width: 10, height: frame.height)
+        case .right: return CGRect(x: frame.maxX - 10, y: frame.minY, width: 10, height: frame.height)
         }
     }
     

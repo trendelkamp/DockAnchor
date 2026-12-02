@@ -138,6 +138,8 @@ This approach is superior to dock-killing scripts because:
 - No dock restart delays
 - Seamless user experience
 
+**Hot corners:** on displays other than the anchor display, hot corners on the Dock edge (for example the bottom corners with the Dock at the bottom) don't work while DockAnchor is active. macOS opens the hot corner and moves the Dock from the same mouse event, so DockAnchor can't let one through without the other. Hot corners on the anchor display and on the other edges keep working.
+
 ## Technical Details
 
 ### System Requirements
