@@ -26,6 +26,21 @@ struct DockAnchorTests {
         #expect(mask & (CGEventMask(1) << CGEventMask(CGEventType.leftMouseUp.rawValue)) == 0)
     }
 
+    /// Regression test for #2: tearing down an event tap must invalidate its port, not just
+    /// disable it, or the window server keeps a disabled tap for every stop/restart.
+    @Test func releaseMachPortInvalidatesPortAndRemovesSource() throws {
+        let created = CFMachPortCreate(kCFAllocatorDefault, { _, _, _, _ in }, nil, nil)
+        let port = try #require(created)
+        let source = try #require(CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0))
+        let runLoop = CFRunLoopGetCurrent()!
+        CFRunLoopAddSource(runLoop, source, .commonModes)
+
+        DockMonitor.releaseMachPort(port, source: source, from: runLoop)
+
+        #expect(!CFMachPortIsValid(port))
+        #expect(!CFRunLoopContainsSource(runLoop, source, .commonModes))
+    }
+
     /// The watchdog maps the Dock window to a display by the window's center.
     @Test func dockWindowMapsToDisplayByCenter() {
         let displays: [(id: CGDirectDisplayID, frame: CGRect)] = [

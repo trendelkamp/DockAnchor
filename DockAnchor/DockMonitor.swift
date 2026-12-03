@@ -670,17 +670,7 @@ class DockMonitor: NSObject, ObservableObject {
 
         isMonitoring = false
 
-        // Safely disable and clean up event tap
-        if let eventTap = eventTap {
-            CGEvent.tapEnable(tap: eventTap, enable: false)
-            self.eventTap = nil
-        }
-
-        // Safely remove run loop source
-        if let runLoopSource = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
-            self.runLoopSource = nil
-        }
+        tearDownEventTap(runLoop: CFRunLoopGetCurrent())
 
         DispatchQueue.main.async { [weak self] in
             self?.isActive = false
@@ -723,14 +713,27 @@ class DockMonitor: NSObject, ObservableObject {
         // Only remove if we're not in monitoring mode
         guard !isMonitoring else { return }
 
+        tearDownEventTap(runLoop: CFRunLoopGetMain())
+    }
+
+    /// Disables the event tap and releases it for good. Only disabling it leaves the tap
+    /// registered with the window server, so every stop/restart left one more behind (#2).
+    private func tearDownEventTap(runLoop: CFRunLoop) {
         if let eventTap = eventTap {
             CGEvent.tapEnable(tap: eventTap, enable: false)
-            self.eventTap = nil
         }
+        Self.releaseMachPort(eventTap, source: runLoopSource, from: runLoop)
+        eventTap = nil
+        runLoopSource = nil
+    }
 
-        if let runLoopSource = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-            self.runLoopSource = nil
+    /// Removes the run loop source and invalidates the port, which unregisters an event tap.
+    static func releaseMachPort(_ port: CFMachPort?, source: CFRunLoopSource?, from runLoop: CFRunLoop) {
+        if let source = source {
+            CFRunLoopRemoveSource(runLoop, source, .commonModes)
+        }
+        if let port = port {
+            CFMachPortInvalidate(port)
         }
     }
 
