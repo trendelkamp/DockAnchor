@@ -170,4 +170,17 @@ struct DockAnchorTests {
         let rightEdge = DockMonitor.dockTriggerZone(for: right, dockPosition: .right)
         #expect(rightEdge.contains(CGPoint(x: 7679, y: 0)) && rightEdge.contains(CGPoint(x: 7679, y: 2159)))
     }
+
+    // MARK: - Diagnostic log
+
+    @Test func displayChangeFlagsAreNamed() {
+        #expect(DockMonitor.describe(flags: [.addFlag]) == "add")
+        #expect(DockMonitor.describe(flags: [.enabledFlag, .desktopShapeChangedFlag]) == "enabled+desktopShapeChanged")
+        #expect(DockMonitor.describe(flags: []) == "none (0)")
+    }
+
+    @Test func displaysAreDescribedWithoutSerialNumbers() {
+        let text = DockMonitor.describe(name: "LG ULTRAWIDE", id: 3, frame: CGRect(x: 3840, y: 0, width: 3440, height: 1440))
+        #expect(text == "LG ULTRAWIDE (id 3, 3840,0 3440x1440)")
+    }
 }

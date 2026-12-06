@@ -172,10 +172,13 @@ DockAnchor:
 
 ### Building from Source
 ```bash
-git clone https://github.com/yourusername/DockAnchor.git
+git clone https://github.com/trendelkamp/DockAnchor.git
 cd DockAnchor
 open DockAnchor.xcodeproj
 ```
+
+### Releasing
+`scripts/release.sh` builds the universal app, signs it with Developer ID, notarizes it, and publishes the GitHub release and the Homebrew cask. It needs a Developer ID certificate and stored notarization credentials on the Mac it runs on; see the comments at the top of the script. `scripts/release.sh --build-only` stops after the notarized zip, for testing before publishing.
 
 ### Contributing
 1. Fork the repository
@@ -196,6 +199,10 @@ For issues, feature requests, or questions:
 - Provide system information (macOS version, monitor setup)
 - **Include accessibility permission status**
 - Include steps to reproduce any problems
+- Attach DockAnchor's log from around the time of the problem. It records display changes, Dock moves and protection restarts, stays on your Mac, and names displays by name and position only:
+  ```bash
+  log show --last 1h --predicate 'subsystem == "net.trendelkamp.DockAnchor"' --style compact
+  ```
 - Check the troubleshooting section above first
 
 ## Support

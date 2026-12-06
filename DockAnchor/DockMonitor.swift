@@ -13,6 +13,7 @@ import CoreGraphics
 import Combine
 import IOKit
 import SwiftUI
+import os
 
 // MARK: - EDID Serial Number Extraction
 
@@ -87,6 +88,15 @@ private func createStableDisplayFingerprint(for displayID: CGDirectDisplayID) ->
 class DockMonitor: NSObject, ObservableObject {
     static let shared = DockMonitor()
 
+    /// Diagnostic log, kept in the system log only. Read it with:
+    /// `log show --last 1h --predicate 'subsystem == "net.trendelkamp.DockAnchor"'`
+    /// It names displays by name, ID and frame, never by serial number.
+    static let log = Logger(subsystem: "net.trendelkamp.DockAnchor", category: "monitor")
+    /// Display the pointer was last blocked on, so a blocked edge is logged once per visit.
+    private var lastBlockedDisplayID: CGDirectDisplayID?
+    /// Display list as last logged.
+    private var lastLoggedDisplays = ""
+
     @Published var isActive = false
     @Published var anchoredDisplay: String = "Primary"
     @Published var statusMessage = "Dock Anchor Ready"
@@ -96,7 +106,12 @@ class DockMonitor: NSObject, ObservableObject {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var isMonitoring = false
-    private var anchorDisplayUUID: String = ""  // Hardware UUID for stable anchor tracking
+    private var anchorDisplayUUID: String = "" {  // Hardware UUID for stable anchor tracking
+        didSet {
+            guard anchorDisplayUUID != oldValue, !oldValue.isEmpty else { return }
+            Self.log.notice("Anchor display changed: \(self.describeDisplay(uuid: oldValue), privacy: .public) -> \(self.describeDisplay(uuid: self.anchorDisplayUUID), privacy: .public)")
+        }
+    }
     private var dockPosition: DockPosition = .bottom
     private var cancellables = Set<AnyCancellable>()
     private var permissionCheckTimer: Timer?
@@ -279,6 +294,7 @@ class DockMonitor: NSObject, ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.isMonitoring else { return }
+                Self.log.notice("System will sleep: stopping protection until wake")
                 self.resumeMonitoringAfterWake = true
                 self.stopMonitoring()
             }
@@ -292,6 +308,7 @@ class DockMonitor: NSObject, ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                     guard let self, self.resumeMonitoringAfterWake else { return }
                     self.resumeMonitoringAfterWake = false
+                    Self.log.notice("System woke: restarting protection")
                     self.startMonitoring()
                 }
             }
@@ -367,6 +384,7 @@ class DockMonitor: NSObject, ObservableObject {
     /// By unlock time all displays and the Dock are fully initialized, so only
     /// a short stabilization delay is needed before relocating.
     private func handleScreenUnlock() {
+        Self.log.notice("Screen unlocked")
         guard AppSettings.shared.autoRelocateDock, AppSettings.shared.relocateAfterWake else { return }
 
         statusMessage = "Screen unlocked — re-anchoring dock..."
@@ -414,6 +432,13 @@ class DockMonitor: NSObject, ObservableObject {
         // Update the displays array
         availableDisplays = newDisplays
 
+        let listed = newDisplays.map { Self.describe(name: $0.name, id: $0.id, frame: $0.frame) + ($0.isPrimary ? " main" : "") }
+            .joined(separator: "; ")
+        if listed != lastLoggedDisplays {
+            lastLoggedDisplays = listed
+            Self.log.notice("Displays: \(listed.isEmpty ? "none" : listed, privacy: .public)")
+        }
+
         // Re-detect dock position in case the user changed dock orientation
         detectCurrentDockPosition()
         validateCurrentAnchorDisplay()
@@ -443,6 +468,7 @@ class DockMonitor: NSObject, ObservableObject {
         // before the second display has had a chance to register.
         if availableDisplays.count == 1, let onlyDisplay = availableDisplays.first {
             if anchorDisplayUUID != onlyDisplay.uuid {
+                Self.log.notice("Saved anchor display is not connected: using the only display as stand-in")
                 anchorDisplayUUID = onlyDisplay.uuid
                 // Intentionally NOT updating AppSettings.selectedDisplayUUID here —
                 // same approach as the "anchor unavailable" path below.
@@ -457,6 +483,7 @@ class DockMonitor: NSObject, ObservableObject {
             // Anchor display is no longer available, temporarily switch to default anchor display
             // but DON'T update AppSettings - we preserve user's preference for reconnection
             let defaultUUID = getDefaultAnchorDisplayUUID()
+            Self.log.notice("Anchor display is not connected: using the default display as stand-in")
             anchorDisplayUUID = defaultUUID
             let defaultName = AppSettings.shared.defaultAnchorDisplay == .builtIn ? "Built-in" : "Primary"
             statusMessage = "Anchor display unavailable - temporarily using \(defaultName)"
@@ -585,6 +612,7 @@ class DockMonitor: NSObject, ObservableObject {
 
         // Check if accessibility permissions are still granted
         if !checkAccessibilityPermissions() {
+            Self.log.error("Accessibility permission was revoked: stopping protection")
             DispatchQueue.main.async { [weak self] in
                 self?.statusMessage = "Accessibility permissions revoked - stopping monitoring"
                 self?.stopMonitoring()
@@ -600,6 +628,7 @@ class DockMonitor: NSObject, ObservableObject {
                     self?.restartMonitoring(reason: "Event tap invalidated")
                 }
             } else if !CGEvent.tapIsEnabled(tap: tap) && !isRelocating {
+                Self.log.notice("Event tap was disabled: enabled it again")
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
         }
@@ -608,6 +637,7 @@ class DockMonitor: NSObject, ObservableObject {
     /// Tears down and recreates the event tap while keeping protection on.
     private func restartMonitoring(reason: String) {
         guard isMonitoring else { return }
+        Self.log.notice("Restarting protection: \(reason, privacy: .public)")
         stopMonitoring()
         startMonitoring()
         statusMessage = "\(reason) - protection restarted"
@@ -615,6 +645,7 @@ class DockMonitor: NSObject, ObservableObject {
 
     func startMonitoring() {
         guard requestAccessibilityPermissions() else {
+            Self.log.error("Cannot start protection: Accessibility permission is missing")
             statusMessage = "Please grant accessibility permissions in System Preferences"
             return
         }
@@ -638,6 +669,7 @@ class DockMonitor: NSObject, ObservableObject {
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     if let tap = monitor.eventTap {
                         CGEvent.tapEnable(tap: tap, enable: true)
+                        DockMonitor.log.notice("Event tap was disabled by the system (\(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public)): enabled it again")
                         DispatchQueue.main.async {
                             monitor.statusMessage = "Recovered event tap after system disable"
                         }
@@ -656,6 +688,7 @@ class DockMonitor: NSObject, ObservableObject {
             // This usually means the permission entry is stale (app was updated).
             // The user needs to remove and re-add the app in Accessibility settings.
             needsPermissionReset = true
+            Self.log.error("Cannot start protection: creating the event tap failed although Accessibility permission is granted")
             statusMessage = "Permission needs reset - remove and re-add app in Accessibility settings"
             return
         }
@@ -665,6 +698,8 @@ class DockMonitor: NSObject, ObservableObject {
         CGEvent.tapEnable(tap: eventTap, enable: true)
         
         isMonitoring = true
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        Self.log.notice("Protection started (DockAnchor \(version, privacy: .public)): anchor \(self.describeDisplay(uuid: self.anchorDisplayUUID), privacy: .public), Dock at \(String(describing: self.dockPosition), privacy: .public)")
         startPermissionMonitoring()
         DispatchQueue.main.async { [weak self] in
             self?.startDockWatchdog()
@@ -679,6 +714,7 @@ class DockMonitor: NSObject, ObservableObject {
         guard isMonitoring else { return }
 
         isMonitoring = false
+        Self.log.notice("Protection stopped")
 
         tearDownEventTap(runLoop: CFRunLoopGetCurrent())
 
@@ -762,6 +798,7 @@ class DockMonitor: NSObject, ObservableObject {
         updateAvailableDisplays()
         let targetDisplayID = anchorDisplayID
         guard let anchorDisplay = availableDisplays.first(where: { $0.id == targetDisplayID }) else {
+            Self.log.error("Cannot move the Dock back: anchor display not found")
             statusMessage = "Cannot relocate dock - anchor display not found"
             return
         }
@@ -772,6 +809,7 @@ class DockMonitor: NSObject, ObservableObject {
         }
 
         guard checkAccessibilityPermissions() else {
+            Self.log.error("Cannot move the Dock back: Accessibility permission is missing")
             statusMessage = "Cannot relocate Dock: Accessibility permission required"
             return
         }
@@ -792,6 +830,7 @@ class DockMonitor: NSObject, ObservableObject {
         }
 
         guard let edgePoint = exposedTriggerPoint(for: anchorDisplay) else {
+            Self.log.error("Cannot move the Dock back: \(anchorDisplay.name, privacy: .public) has no exposed Dock edge")
             statusMessage = "Cannot relocate Dock: selected display has no exposed Dock edge"
             return
         }
@@ -805,6 +844,8 @@ class DockMonitor: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.statusMessage = "Relocating dock to \(anchorDisplay.name)..."
         }
+
+        Self.log.notice("Moving the Dock from \(self.describeDisplay(id: self.getCurrentDockDisplayID()), privacy: .public) back to \(Self.describe(name: anchorDisplay.name, id: anchorDisplay.id, frame: anchorDisplay.frame), privacy: .public), attempt \(attempt)")
 
         // Reserve this attempt before dispatching, so wake/unlock cannot overlap it.
         relocationInFlight = true
@@ -879,20 +920,54 @@ class DockMonitor: NSObject, ObservableObject {
                 guard self.anchorDisplayUUID == targetUUID else { return }
                 let actual = self.getCurrentDockDisplayID()
                 if actual == anchorDisplay.id {
+                    Self.log.notice("Dock is back on \(anchorDisplay.name, privacy: .public)")
                     self.statusMessage = "Dock relocation verified on \(anchorDisplay.name)"
                 } else if actual == nil {
+                    Self.log.notice("Moved the Dock, but its position can't be read")
                     self.statusMessage = "Relocation attempted — Dock position unavailable"
                 } else if attempt < 3 {
+                    Self.log.notice("Dock is still on \(self.describeDisplay(id: actual), privacy: .public) after attempt \(attempt): retrying")
                     self.statusMessage = "Dock relocation unconfirmed — retrying..."
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                         guard let self, self.anchorDisplayUUID == targetUUID else { return }
                         self.relocateDockToAnchoredDisplay(attempt: attempt + 1)
                     }
                 } else {
+                    Self.log.error("Could not move the Dock back: still on \(self.describeDisplay(id: actual), privacy: .public) after \(attempt) attempts")
                     self.statusMessage = "Could not verify Dock relocation"
                 }
             }
         }
+    }
+
+    // MARK: - Diagnostic log helpers
+
+    /// "Name (id 3, 0,0 3840x2160)" for the log.
+    static func describe(name: String, id: CGDirectDisplayID, frame: CGRect) -> String {
+        "\(name) (id \(id), \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)))"
+    }
+
+    private func describeDisplay(id: CGDirectDisplayID?) -> String {
+        guard let id else { return "unknown display" }
+        guard let display = availableDisplays.first(where: { $0.id == id }) else { return "display id \(id)" }
+        return Self.describe(name: display.name, id: display.id, frame: display.frame)
+    }
+
+    private func describeDisplay(uuid: String) -> String {
+        guard let display = availableDisplays.first(where: { $0.uuid == uuid }) else { return "a display that is not connected" }
+        return Self.describe(name: display.name, id: display.id, frame: display.frame)
+    }
+
+    /// Names of the flags of a display reconfiguration, for the log.
+    static func describe(flags: CGDisplayChangeSummaryFlags) -> String {
+        let names: [(CGDisplayChangeSummaryFlags, String)] = [
+            (.beginConfigurationFlag, "begin"), (.addFlag, "add"), (.removeFlag, "remove"),
+            (.enabledFlag, "enabled"), (.disabledFlag, "disabled"), (.movedFlag, "moved"),
+            (.setMainFlag, "setMain"), (.setModeFlag, "setMode"), (.mirrorFlag, "mirror"),
+            (.unMirrorFlag, "unMirror"), (.desktopShapeChangedFlag, "desktopShapeChanged"),
+        ]
+        let found = names.filter { flags.contains($0.0) }.map(\.1)
+        return found.isEmpty ? "none (\(flags.rawValue))" : found.joined(separator: "+")
     }
 
     // MARK: - Dock Watchdog
@@ -951,10 +1026,17 @@ class DockMonitor: NSObject, ObservableObject {
         // Require two consecutive sightings so a Dock that is just switching displays,
         // or a display reconfiguration in progress, doesn't trigger a relocation.
         guard dockOffAnchorChecks >= 2 else { return }
-        guard watchdogRelocationAttempts < maxWatchdogRelocationAttempts else { return }
+        guard watchdogRelocationAttempts < maxWatchdogRelocationAttempts else {
+            if watchdogRelocationAttempts == maxWatchdogRelocationAttempts {
+                watchdogRelocationAttempts += 1  // log this once
+                Self.log.error("Watchdog: giving up, the Dock stays on \(self.describeDisplay(id: dockDisplay), privacy: .public)")
+            }
+            return
+        }
 
         dockOffAnchorChecks = 0
         watchdogRelocationAttempts += 1
+        Self.log.notice("Watchdog: Dock is on \(self.describeDisplay(id: dockDisplay), privacy: .public) instead of the anchor display")
         relocateDockToAnchoredDisplay()
     }
 
@@ -1097,6 +1179,10 @@ class DockMonitor: NSObject, ObservableObject {
             // this edge of other displays don't work: macOS opens the hot corner and moves
             // the Dock from the same mouse event, so it can't pass one without the other.
             if Self.dockTriggerZone(for: display.frame, dockPosition: dockPosition).contains(location) {
+                if lastBlockedDisplayID != display.id {
+                    lastBlockedDisplayID = display.id
+                    Self.log.notice("Blocking the pointer at the Dock edge of \(display.name, privacy: .public)")
+                }
                 DispatchQueue.main.async { [weak self] in
                     self?.statusMessage = "Blocked dock movement attempt to \(display.name)"
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
@@ -1107,6 +1193,7 @@ class DockMonitor: NSObject, ObservableObject {
             }
         }
         
+        lastBlockedDisplayID = nil
         return false
     }
     
@@ -1298,6 +1385,9 @@ class DockMonitor: NSObject, ObservableObject {
     }
     
     private func handleDisplayConfigurationChange(displayID: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags) {
+        if !flags.contains(.beginConfigurationFlag) {
+            Self.log.notice("Display change: id \(displayID) \(Self.describe(flags: flags), privacy: .public)")
+        }
         // Handle display configuration changes
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
