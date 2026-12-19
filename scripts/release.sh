@@ -83,9 +83,13 @@ else
   built=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")
   [[ $built == $version ]] || die "the app says version $built, expected $version"
   codesign --verify --deep --strict "$app"
-  codesign -dvv "$app" 2>&1 | grep -q "TeamIdentifier=$TEAM_ID" || die "not signed by team $TEAM_ID"
+  # Capture before matching: with pipefail, `cmd | grep -q` fails at random when grep exits
+  # early and cmd dies of SIGPIPE.
+  signature=$(codesign -dvv "$app" 2>&1)
+  [[ $signature == *"TeamIdentifier=$TEAM_ID"* ]] || die "not signed by team $TEAM_ID"
   # get-task-allow makes notarization fail
-  codesign -d --entitlements - "$app" 2>/dev/null | grep -q get-task-allow && die "the app has the get-task-allow entitlement"
+  entitlements=$(codesign -d --entitlements - "$app" 2>/dev/null || true)
+  [[ $entitlements == *get-task-allow* ]] && die "the app has the get-task-allow entitlement"
   print "version $built, $archs, signed by $TEAM_ID"
 
   step "Notarizing (this takes a few minutes)"
@@ -95,7 +99,8 @@ else
   grep -q "status: Accepted" "$OUT_DIR/notary.log" || die "notarization was not accepted, see $OUT_DIR/notary.log"
   xcrun stapler staple "$app" >/dev/null
   xcrun stapler validate "$app" >/dev/null
-  spctl -a -vv "$app" 2>&1 | grep -q "source=Notarized Developer ID" || die "Gatekeeper does not accept the app"
+  gatekeeper=$(spctl -a -vv "$app" 2>&1 || true)
+  [[ $gatekeeper == *"source=Notarized Developer ID"* ]] || die "Gatekeeper does not accept the app"
   rm -f "$OUT_DIR/notarize.zip"
 
   ditto -c -k --keepParent "$app" "$zip"
